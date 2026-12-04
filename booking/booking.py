@@ -4,6 +4,7 @@ from urllib.parse import urljoin
 
 from booking.config import BASE_URL
 from booking.utils import log, norm
+from booking.rules import BookingRule, normalize_class_text
 
 MAX_TIME_DIFF_MINUTES = 15
 
