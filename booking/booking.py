@@ -5,6 +5,9 @@ from urllib.parse import urljoin
 from booking.config import BASE_URL
 from booking.utils import log, norm
 
+MAX_TIME_DIFF_MINUTES = 15
+
+
 def goto_day_schedule(page, target_date: date):
     url = urljoin(BASE_URL, f"kalendarz-zajec?day={target_date.isoformat()}&view=DayByHour")
     log(f"Opening day schedule: {url}")
