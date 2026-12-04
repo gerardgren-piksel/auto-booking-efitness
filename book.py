@@ -26,6 +26,10 @@ from booking.booking import (
     overlay_visible,
     overlay_text,
     close_overlay_if_possible,
+    try_click_locator,
+    parse_hhmm_to_minutes,
+    nearest_hour_label_minutes,
+    choose_candidates_by_time,
 )
 
 MAX_TIME_DIFF_MINUTES = 15
