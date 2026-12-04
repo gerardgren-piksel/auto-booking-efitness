@@ -37,13 +37,6 @@ from booking.booking import (
 
 
 
-
-
-
-
-
-
-
 def click_booking(page):
     positive = re.compile(
         r"(ZAPISZ(\s+SIĘ)?|ZAREZERWUJ|REZERWUJ|DOŁĄCZ|BOOK|SIGN UP)",
