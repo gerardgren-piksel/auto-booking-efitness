@@ -1,31 +1,24 @@
-import os
 import re
-from datetime import date, timedelta, datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from urllib.parse import urljoin
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+
 from booking.utils import log, norm, slug
 from booking.rules import (
     BookingRule,
-    normalize_day_name,
     normalize_class_text,
     parse_rules,
-    date_matches_rule,
-    weekday_number_from_rule,
     target_date_for_rule,
-    next_matching_dates,
 )
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from booking.config import (
-    BASE_URL,
     LOGIN_URL,
     LOGIN,
     PASSWORD,
-    BOOKING_RULES_RAW,
     DAYS_AHEAD,
     OUT,
 )
-from booking.days import DAY_MAP, PL_DAY_BY_WEEKDAY
+from booking.days import PL_DAY_BY_WEEKDAY
 from booking.debug import save_debug
 from booking.login import login_user
 from booking.booking import (
@@ -35,11 +28,7 @@ from booking.booking import (
     close_overlay_if_possible,
 )
 
-
-
-
-
-
+MAX_TIME_DIFF_MINUTES = 15
 
 
 def try_click_locator(page, loc):
@@ -69,7 +58,7 @@ def try_click_locator(page, loc):
         if box:
             page.mouse.click(
                 box["x"] + box["width"] / 2,
-                box["y"] + box["height"] / 2
+                box["y"] + box["height"] / 2,
             )
             page.wait_for_timeout(1200)
             if overlay_visible(page):
@@ -80,7 +69,6 @@ def try_click_locator(page, loc):
     return False
 
 
-
 def parse_hhmm_to_minutes(value: str | None):
     if not value:
         return None
@@ -88,6 +76,7 @@ def parse_hhmm_to_minutes(value: str | None):
     if not m:
         return None
     return int(m.group(1)) * 60 + int(m.group(2))
+
 
 def nearest_hour_label_minutes(page, event_locator):
     try:
@@ -128,16 +117,20 @@ def nearest_hour_label_minutes(page, event_locator):
     except Exception:
         return None
 
+
 def choose_candidates_by_time(page, decorated, target_time_text):
     target_minutes = parse_hhmm_to_minutes(target_time_text)
     if target_minutes is None or not decorated:
         return decorated
 
     scored = []
+    any_label_found = False
 
     for item in decorated:
         y, box, text = item
         label_minutes = nearest_hour_label_minutes(page, box)
+        if label_minutes is not None:
+            any_label_found = True
         diff = abs(label_minutes - target_minutes) if label_minutes is not None else 999999
         scored.append((diff, 999999 if y is None else y, item, label_minutes, text))
 
@@ -147,8 +140,14 @@ def choose_candidates_by_time(page, decorated, target_time_text):
         text_clean = re.sub(r"\s+", " ", text).strip()[:200]
         log(f"Time score diff={diff} y={y} label_minutes={label_minutes} text={text_clean}")
 
-    best_item = scored[0][2]
-    return [best_item]
+    if any_label_found:
+        valid = [x[2] for x in scored if x[0] <= MAX_TIME_DIFF_MINUTES]
+        if not valid:
+            log(f"No candidate within {MAX_TIME_DIFF_MINUTES} min of {target_time_text}.")
+        return valid
+
+    return decorated
+
 
 def event_candidates_for_rule(page, rule: BookingRule):
     event_boxes = page.locator(".event")
@@ -169,7 +168,8 @@ def event_candidates_for_rule(page, rule: BookingRule):
             matched.append(box)
             continue
 
-        if all(token in candidate_text for token in needle.split() if len(token) >= 4):
+        tokens = [token for token in needle.split() if len(token) >= 4]
+        if tokens and all(token in candidate_text for token in tokens):
             matched.append(box)
             continue
 
@@ -199,20 +199,17 @@ def event_candidates_for_rule(page, rule: BookingRule):
         if normalize_class_text(rule.class_name) == "HYBRID RACE" and rule.time_text == "10:00":
             any_time = any(nearest_hour_label_minutes(page, box) is not None for _, box, _ in decorated)
             if any_time:
-                by_time = choose_candidates_by_time(page, decorated, rule.time_text)
-                if by_time:
-                    return by_time
+                return choose_candidates_by_time(page, decorated, rule.time_text)
 
             if len(decorated) >= 2:
                 return [decorated[-1]]
             if decorated:
                 return [decorated[0]]
 
-        by_time = choose_candidates_by_time(page, decorated, rule.time_text)
-        if by_time:
-            return by_time
+        return choose_candidates_by_time(page, decorated, rule.time_text)
 
     return decorated
+
 
 def overlay_matches_rule(ov_text: str, rule: BookingRule):
     if normalize_class_text(rule.class_name) not in normalize_class_text(ov_text):
@@ -240,6 +237,7 @@ def overlay_matches_rule(ov_text: str, rule: BookingRule):
 
     return True
 
+
 def open_class_details_matching_rule(page, rule: BookingRule):
     candidates = event_candidates_for_rule(page, rule)
 
@@ -266,16 +264,16 @@ def open_class_details_matching_rule(page, rule: BookingRule):
 
     return False
 
+
 def click_booking(page):
-    patterns = [
-        r"ZAPISZ",
-        r"ZAREZERWUJ",
-        r"REZERWUJ",
-        r"REZERWACJ",
-        r"DOŁĄCZ",
-        r"BOOK",
-        r"SIGN UP",
-    ]
+    positive = re.compile(
+        r"(ZAPISZ(\s+SIĘ)?|ZAREZERWUJ|REZERWUJ|DOŁĄCZ|BOOK|SIGN UP)",
+        re.I,
+    )
+    negative = re.compile(
+        r"(ODWOŁAJ|ANULUJ|USUŃ|REZERWOW|REGULAMIN)",
+        re.I,
+    )
 
     scopes = [
         page.locator("#OverlayEventContent"),
@@ -284,41 +282,49 @@ def click_booking(page):
         page.locator(".modal"),
     ]
 
+    def try_click_matching(locator):
+        try:
+            count = locator.count()
+        except Exception:
+            return False
+
+        for i in range(count):
+            el = locator.nth(i)
+            try:
+                txt = norm(el.inner_text(timeout=1000))
+                if negative.search(txt):
+                    continue
+                if not el.is_visible() or not el.is_enabled():
+                    continue
+                el.click(timeout=4000)
+                return True
+            except Exception:
+                pass
+        return False
+
     for scope in scopes:
         try:
-            _ = scope.count()
+            if scope.count() == 0:
+                continue
         except Exception:
             continue
 
-        for patt in patterns:
-            try:
-                btn = scope.get_by_role("button", name=re.compile(patt, re.I))
-                if btn.count() > 0:
-                    btn.first.click(timeout=4000, force=True)
-                    return True
-            except Exception:
-                pass
-
-            try:
-                link = scope.get_by_role("link", name=re.compile(patt, re.I))
-                if link.count() > 0:
-                    link.first.click(timeout=4000, force=True)
-                    return True
-            except Exception:
-                pass
-
-            try:
-                txt = scope.locator(f"text=/{patt}/i")
-                if txt.count() > 0:
-                    txt.first.click(timeout=4000, force=True)
-                    return True
-            except Exception:
-                pass
+        if try_click_matching(scope.get_by_role("button", name=positive)):
+            return True
+        if try_click_matching(scope.get_by_role("link", name=positive)):
+            return True
+        if try_click_matching(scope.locator(f"text=/{positive.pattern}/i")):
+            return True
 
     return False
 
+
 def booking_success_text_present(page):
-    text = overlay_text(page) + " " + norm(page.locator("body").inner_text(timeout=5000))
+    if overlay_visible(page):
+        text = overlay_text(page)
+    else:
+        text = norm(page.locator("body").inner_text(timeout=5000))
+
     if "BRAK WOLNYCH MIEJSC" in text and "LISTĘ REZERWOWĄ" in text:
         return False
 
@@ -330,6 +336,7 @@ def booking_success_text_present(page):
     ]
     return any(marker in text for marker in success_markers)
 
+
 def page_contains_rule(page, rule: BookingRule):
     body = norm(page.locator("body").inner_text(timeout=5000))
     needle = normalize_class_text(rule.class_name)
@@ -337,11 +344,9 @@ def page_contains_rule(page, rule: BookingRule):
     if needle in body:
         return True
 
-    for token in needle.split():
-        if len(token) >= 4 and token in body:
-            return True
+    tokens = [token for token in needle.split() if len(token) >= 4]
+    return any(token in body for token in tokens)
 
-    return False
 
 def try_book_rule_on_date(page, rule: BookingRule, target_date: date):
     close_overlay_if_possible(page)
@@ -389,6 +394,7 @@ def try_book_rule_on_date(page, rule: BookingRule, target_date: date):
     close_overlay_if_possible(page)
     return confirmed
 
+
 def main():
     rules = parse_rules()
 
@@ -406,18 +412,15 @@ def main():
 
         try:
             page.goto(LOGIN_URL, wait_until="domcontentloaded")
-            page.get_by_text("Zaloguj się", exact=False).click()
+            page.get_by_text("Zaloguj się", exact=False).first.click()
             page.wait_for_timeout(2000)
 
             login_user(page)
             save_debug(page, "05_after_login")
 
             booked_any = False
-            today = datetime.now(
-                ZoneInfo("Europe/Warsaw")
-            ).date()
-
             warsaw_now = datetime.now(ZoneInfo("Europe/Warsaw"))
+            today = warsaw_now.date()
 
             log(
                 f"Warsaw time: {warsaw_now.isoformat()} | "
@@ -425,22 +428,31 @@ def main():
                 f"({PL_DAY_BY_WEEKDAY[today.weekday()]})"
             )
 
+            errors = []
             for rule in rules:
-                target_date = target_date_for_rule(today, rule)
-                log(
-                    f"Rule target date: {rule.class_name} | "
-                    f"{rule.day_name or '*'} | {rule.time_text or '*'} -> "
-                    f"{target_date.isoformat()} ({PL_DAY_BY_WEEKDAY[target_date.weekday()]})"
-                )
+                try:
+                    target_date = target_date_for_rule(today, rule)
+                    log(
+                        f"Rule target date: {rule.class_name} | "
+                        f"{rule.day_name or '*'} | {rule.time_text or '*'} -> "
+                        f"{target_date.isoformat()} ({PL_DAY_BY_WEEKDAY[target_date.weekday()]})"
+                    )
 
-                result = try_book_rule_on_date(page, rule, target_date)
-                if result:
-                    log(f"SUCCESS for date {target_date.isoformat()} and rule: {rule}")
-                    booked_any = True
+                    result = try_book_rule_on_date(page, rule, target_date)
+                    if result:
+                        log(f"SUCCESS for date {target_date.isoformat()} and rule: {rule}")
+                        booked_any = True
+                except Exception as e:
+                    log(f"Error while processing rule {rule}: {e}")
+                    save_debug(page, f"99_error_{slug(rule.class_name)}")
+                    errors.append((rule, e))
 
             if not booked_any:
                 log("No rule was booked.")
                 save_debug(page, "12_no_rule_booked")
+
+            if errors:
+                raise RuntimeError(f"Errors occurred in {len(errors)} rule(s): {errors[0][1]}")
 
         except PlaywrightTimeoutError as e:
             log(f"Timeout: {e}")
@@ -452,6 +464,7 @@ def main():
             raise
         finally:
             browser.close()
+
 
 if __name__ == "__main__":
     main()
