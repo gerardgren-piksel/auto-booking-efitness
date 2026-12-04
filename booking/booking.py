@@ -70,6 +70,8 @@ def close_overlay_if_possible(page):
         page.wait_for_timeout(800)
     except Exception:
         pass
+        
+        
 def try_click_locator(page, loc):
     try:
         loc.scroll_into_view_if_needed()
