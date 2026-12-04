@@ -35,7 +35,7 @@ from booking.booking import (
     open_class_details_matching_rule,
 )
 
-MAX_TIME_DIFF_MINUTES = 15
+
 
 
 
