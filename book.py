@@ -30,6 +30,9 @@ from booking.booking import (
     parse_hhmm_to_minutes,
     nearest_hour_label_minutes,
     choose_candidates_by_time,
+    event_candidates_for_rule,
+    overlay_matches_rule,
+    open_class_details_matching_rule,
 )
 
 MAX_TIME_DIFF_MINUTES = 15
