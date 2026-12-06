@@ -188,7 +188,6 @@ def nearest_hour_label_minutes(page, event_locator):
 
             const eventRect = el.getBoundingClientRect();
 
-            // 1. Sprawdzamy wiersz tabeli (<tr>), o ile zawiera dokładnie jedną godzinę
             const row = el.closest('tr');
             if (row) {
                 const found = new Set();
@@ -204,7 +203,6 @@ def nearest_hour_label_minutes(page, event_locator):
                 }
             }
 
-            // 2. Szukamy etykiety godziny po lewej stronie na tej samej wysokości (bez limitu 500px)
             const all = Array.from(document.querySelectorAll('body *'));
             let best = null;
 
@@ -339,7 +337,7 @@ def overlay_matches_rule(ov_text: str, rule: BookingRule, time_verified: bool = 
         if time_matches_text(rule.time_text, ov_text):
             return True
 
-        if "BRAK WOLNYCH MIEJSC" in ov_text or "LISTĘ REZERWOWĄ" in ov_text:
+        if not rule.allow_waitlist and ("BRAK WOLNYCH MIEJSC" in ov_text or "LISTĘ REZERWOWĄ" in ov_text):
             return False
 
         if time_verified:
@@ -347,6 +345,10 @@ def overlay_matches_rule(ov_text: str, rule: BookingRule, time_verified: bool = 
                 "ZAPISZ SIĘ" in ov_text
                 or "JESTEŚ JUŻ ZAPISANY" in ov_text
                 or "ODWOŁAJ REZERWACJ" in ov_text
+                or "LIŚCIE REZERWOWEJ" in ov_text
+                or "WYPISZ SIĘ" in ov_text
+                or "ZREZYGNUJ" in ov_text
+                or "USUŃ Z LISTY" in ov_text
             ):
                 return True
 
