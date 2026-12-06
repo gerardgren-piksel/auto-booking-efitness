@@ -30,15 +30,34 @@ from booking.booking import (
 )
 
 
-def click_booking(page):
+def is_already_booked_or_waitlisted(text: str) -> bool:
+    markers = [
+        "JESTEŚ JUŻ ZAPISANY",
+        "ODWOŁAJ REZERWACJ",
+        "LIŚCIE REZERWOWEJ",
+        "WYPISZ SIĘ Z LISTY",
+        "USUŃ Z LISTY REZERWOWEJ",
+        "ZREZYGNUJ Z LISTY REZERWOWEJ",
+        "REZYGNUJ Z LISTY REZERWOWEJ",
+    ]
+    return any(marker in text for marker in markers)
+
+
+def click_booking(page, allow_waitlist: bool = False):
     positive = re.compile(
         r"(ZAPISZ(\s+SIĘ)?|ZAREZERWUJ|REZERWUJ|DOŁĄCZ|BOOK|SIGN UP)",
         re.I,
     )
-    negative = re.compile(
-        r"(ODWOŁAJ|ANULUJ|USUŃ|REZERWOW|REGULAMIN)",
-        re.I,
-    )
+    if allow_waitlist:
+        negative = re.compile(
+            r"(ODWOŁAJ|ANULUJ|USUŃ|WYPISZ|ZREZYGNUJ|REGULAMIN)",
+            re.I,
+        )
+    else:
+        negative = re.compile(
+            r"(ODWOŁAJ|ANULUJ|USUŃ|WYPISZ|ZREZYGNUJ|REZERWOW|REGULAMIN)",
+            re.I,
+        )
 
     scopes = [
         page.locator("#OverlayEventContent"),
@@ -84,13 +103,13 @@ def click_booking(page):
     return False
 
 
-def booking_success_text_present(page):
+def booking_success_text_present(page, allow_waitlist: bool = False):
     if overlay_visible(page):
         text = overlay_text(page)
     else:
         text = norm(page.locator("body").inner_text(timeout=5000))
 
-    if "BRAK WOLNYCH MIEJSC" in text and "LISTĘ REZERWOWĄ" in text:
+    if not allow_waitlist and "BRAK WOLNYCH MIEJSC" in text and "LISTĘ REZERWOWĄ" in text:
         return False
 
     success_markers = [
@@ -99,6 +118,22 @@ def booking_success_text_present(page):
         "ZOSTAŁEŚ ZAPISANY",
         "REZERWACJA ZOSTAŁA",
     ]
+    if allow_waitlist:
+        success_markers.extend(
+            [
+                "LIŚCIE REZERWOWEJ",
+                "DO LISTY REZERWOWEJ",
+                "WPISANY NA LISTĘ REZERWOWĄ",
+                "ZAPISANY NA LISTĘ REZERWOWĄ",
+                "ZAPISANO NA LISTĘ REZERWOWĄ",
+                "DODANY DO LISTY REZERWOWEJ",
+                "WYPISZ SIĘ Z LISTY",
+                "USUŃ Z LISTY REZERWOWEJ",
+                "ZREZYGNUJ Z LISTY REZERWOWEJ",
+                "REZYGNUJ Z LISTY REZERWOWEJ",
+            ]
+        )
+
     return any(marker in text for marker in success_markers)
 
 
@@ -117,7 +152,11 @@ def try_book_rule_on_date(page, rule: BookingRule, target_date: date):
     close_overlay_if_possible(page)
     page.wait_for_timeout(700)
 
-    rule_label = f"{target_date.isoformat()} | {rule.class_name} | {rule.day_name or '*'} | {rule.time_text or '*'}"
+    rule_label = (
+        f"{target_date.isoformat()} | {rule.class_name} | "
+        f"{rule.day_name or '*'} | {rule.time_text or '*'} | "
+        f"waitlist={'ON' if rule.allow_waitlist else 'OFF'}"
+    )
     log(f"Checking rule: {rule_label}")
 
     goto_day_schedule(page, target_date)
@@ -137,22 +176,30 @@ def try_book_rule_on_date(page, rule: BookingRule, target_date: date):
     ov_text = overlay_text(page)
     log(f"Overlay text preview: {ov_text[:500]}")
 
-    if "JESTEŚ JUŻ ZAPISANY" in ov_text or "ODWOŁAJ REZERWACJ" in ov_text:
-        log(f"Already booked in overlay for rule: {rule_label}")
+    if is_already_booked_or_waitlisted(ov_text):
+        log(f"Already booked or on waitlist in overlay for rule: {rule_label}")
         close_overlay_if_possible(page)
         return False
 
-    if "BRAK WOLNYCH MIEJSC" in ov_text and "LISTĘ REZERWOWĄ" in ov_text:
-        log(f"No free spots for rule: {rule_label}")
+    is_waitlist_only = "BRAK WOLNYCH MIEJSC" in ov_text and "LISTĘ REZERWOWĄ" in ov_text
+    if is_waitlist_only and not rule.allow_waitlist:
+        log(f"No free spots (waitlist disabled) for rule: {rule_label}")
         close_overlay_if_possible(page)
         return False
 
-    booked = click_booking(page)
+    if is_waitlist_only and rule.allow_waitlist:
+        log(f"No free spots — attempting waitlist signup for rule: {rule_label}")
+
+    booked = click_booking(page, allow_waitlist=rule.allow_waitlist)
     log(f"Clicked booking control for rule {rule_label}: {booked}")
     page.wait_for_timeout(3000)
     save_debug(page, f"day_{target_date.isoformat()}_{slug(rule.class_name)}_after_click")
 
-    confirmed = booking_success_text_present(page)
+    after_text = overlay_text(page)
+    if after_text:
+        log(f"Overlay text after click: {after_text[:500]}")
+
+    confirmed = booking_success_text_present(page, allow_waitlist=rule.allow_waitlist)
     log(f"Booking confirmed for rule {rule_label}: {confirmed}")
     save_debug(page, f"day_{target_date.isoformat()}_{slug(rule.class_name)}_after_check")
 
@@ -203,7 +250,8 @@ def main():
                     target_date = target_date_for_rule(today, rule)
                     log(
                         f"Rule target date: {rule.class_name} | "
-                        f"{rule.day_name or '*'} | {rule.time_text or '*'} -> "
+                        f"{rule.day_name or '*'} | {rule.time_text or '*'} | "
+                        f"waitlist={'ON' if rule.allow_waitlist else 'OFF'} -> "
                         f"{target_date.isoformat()} ({PL_DAY_BY_WEEKDAY[target_date.weekday()]})"
                     )
 
