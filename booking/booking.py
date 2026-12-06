@@ -15,6 +15,7 @@ def goto_day_schedule(page, target_date: date):
     page.goto(url, wait_until="domcontentloaded")
     page.wait_for_timeout(2500)
 
+
 def overlay_visible(page):
     selectors = [
         "#OverlayEventContent",
@@ -32,7 +33,8 @@ def overlay_visible(page):
         except Exception:
             pass
     return False
-    
+
+
 def overlay_text(page):
     selectors = [
         "#OverlayEventContent",
@@ -48,7 +50,8 @@ def overlay_text(page):
         except Exception:
             pass
     return ""
-    
+
+
 def close_overlay_if_possible(page):
     candidates = [
         page.get_by_role("button", name=re.compile(r"zamknij|close", re.I)),
@@ -71,8 +74,8 @@ def close_overlay_if_possible(page):
         page.wait_for_timeout(800)
     except Exception:
         pass
-        
-        
+
+
 def try_click_locator(page, loc):
     try:
         loc.scroll_into_view_if_needed()
@@ -118,6 +121,47 @@ def parse_hhmm_to_minutes(value: str | None):
     if not m:
         return None
     return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def time_matches_text(time_text: str | None, text: str) -> bool:
+    target_minutes = parse_hhmm_to_minutes(time_text)
+    if target_minutes is None:
+        return False
+
+    cleaned = re.sub(r"(\d{1,2}:\d{2})\s*[-–—]\s*\d{1,2}:\d{2}", r"\1", text)
+    for h, m in re.findall(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)", cleaned):
+        if int(h) * 60 + int(m) == target_minutes:
+            return True
+    return False
+
+
+def _has_conflicting_crossfit_variant(needle: str, candidate_text: str) -> bool:
+    if needle == "CROSSFIT" and "CROSSFIT ATHLETE" in candidate_text:
+        return True
+    if needle == "CROSSFIT ATHLETE" and "EMOM" in candidate_text:
+        return True
+    return False
+
+
+def _class_matches(rule_class_name: str, raw_text: str) -> tuple[bool, bool]:
+    needle = normalize_class_text(rule_class_name)
+    candidate_text = normalize_class_text(raw_text)
+
+    if _has_conflicting_crossfit_variant(needle, candidate_text):
+        return False, False
+
+    lines = [normalize_class_text(ln) for ln in raw_text.splitlines() if ln.strip()]
+    if needle in lines:
+        return True, True
+
+    if needle in candidate_text:
+        return True, False
+
+    tokens = [token for token in needle.split() if len(token) >= 4]
+    if tokens and all(token in candidate_text for token in tokens):
+        return True, False
+
+    return False, False
 
 
 def nearest_hour_label_minutes(page, event_locator):
@@ -189,38 +233,34 @@ def choose_candidates_by_time(page, decorated, target_time_text):
         return valid
 
     return decorated
-    
+
+
 def event_candidates_for_rule(page, rule: BookingRule):
     event_boxes = page.locator(".event")
-    matched = []
+    exact_matched = []
+    partial_matched = []
 
     total = event_boxes.count()
     for i in range(total):
         box = event_boxes.nth(i)
         try:
-            text = norm(box.inner_text(timeout=1000))
+            raw_text = box.inner_text(timeout=1000)
         except Exception:
             continue
 
-        candidate_text = normalize_class_text(text)
-        needle = normalize_class_text(rule.class_name)
-
-        if needle in candidate_text:
-            matched.append(box)
+        matched, is_exact = _class_matches(rule.class_name, raw_text)
+        if not matched:
             continue
 
-        tokens = [token for token in needle.split() if len(token) >= 4]
-        if tokens and all(token in candidate_text for token in tokens):
-            matched.append(box)
-            continue
+        if is_exact:
+            exact_matched.append((box, raw_text))
+        else:
+            partial_matched.append((box, raw_text))
+
+    chosen_boxes = exact_matched if exact_matched else partial_matched
 
     decorated = []
-    for box in matched:
-        try:
-            text = box.inner_text(timeout=1000)
-        except Exception:
-            text = "<no text>"
-
+    for box, text in chosen_boxes:
         try:
             bb = box.bounding_box()
             y = round(bb["y"], 1) if bb else None
@@ -252,26 +292,28 @@ def event_candidates_for_rule(page, rule: BookingRule):
     return decorated
 
 
-def overlay_matches_rule(ov_text: str, rule: BookingRule):
-    if normalize_class_text(rule.class_name) not in normalize_class_text(ov_text):
+def overlay_matches_rule(ov_text: str, rule: BookingRule, time_verified: bool = False):
+    matched, _ = _class_matches(rule.class_name, ov_text)
+    if not matched:
         return False
 
     if rule.time_text:
-        if norm(rule.time_text) in ov_text:
+        if time_matches_text(rule.time_text, ov_text):
             return True
 
-        if rule.class_name.strip().upper().startswith("HYBRID RACE"):
-            if "BRAK WOLNYCH MIEJSC" in ov_text or "LISTĘ REZERWOWĄ" in ov_text:
-                return False
+        if "BRAK WOLNYCH MIEJSC" in ov_text or "LISTĘ REZERWOWĄ" in ov_text:
+            return False
+
+        if time_verified:
+            if (
+                "ZAPISZ SIĘ" in ov_text
+                or "JESTEŚ JUŻ ZAPISANY" in ov_text
+                or "ODWOŁAJ REZERWACJ" in ov_text
+            ):
+                return True
+
+        if normalize_class_text(rule.class_name).startswith("HYBRID RACE"):
             if "ZAPISZ SIĘ" in ov_text:
-                return True
-
-        if rule.class_name.strip().upper().startswith("FUNCTIONAL BODYBUILDING"):
-            if "ZAPISZ SIĘ" in ov_text or "JESTEŚ JUŻ ZAPISANY" in ov_text:
-                return True
-
-        if rule.class_name.strip().upper().startswith("CROSSFIT"):
-            if "ZAPISZ SIĘ" in ov_text or "JESTEŚ JUŻ ZAPISANY" in ov_text:
                 return True
 
         return False
@@ -281,10 +323,17 @@ def overlay_matches_rule(ov_text: str, rule: BookingRule):
 
 def open_class_details_matching_rule(page, rule: BookingRule):
     candidates = event_candidates_for_rule(page, rule)
+    target_minutes = parse_hhmm_to_minutes(rule.time_text) if rule.time_text else None
 
     for idx, (_, candidate, preview_text) in enumerate(candidates, start=1):
         preview_clean = re.sub(r"\s+", " ", preview_text).strip()[:200]
         log(f"Trying candidate {idx}: {preview_clean}")
+
+        time_verified = False
+        if target_minutes is not None:
+            label_min = nearest_hour_label_minutes(page, candidate)
+            if label_min is not None and abs(label_min - target_minutes) <= MAX_TIME_DIFF_MINUTES:
+                time_verified = True
 
         close_overlay_if_possible(page)
         page.wait_for_timeout(500)
@@ -295,7 +344,7 @@ def open_class_details_matching_rule(page, rule: BookingRule):
         ov_text = overlay_text(page)
         log(f"Overlay text after candidate {idx}: {ov_text[:500]}")
 
-        if overlay_matches_rule(ov_text, rule):
+        if overlay_matches_rule(ov_text, rule, time_verified=time_verified):
             log(f"Overlay accepted from candidate {idx}")
             return True
 
@@ -304,4 +353,3 @@ def open_class_details_matching_rule(page, rule: BookingRule):
         page.wait_for_timeout(500)
 
     return False
-    
