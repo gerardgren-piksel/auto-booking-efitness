@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       booking_rules:
-        description: "Każda linia: NAZWA | DZIEŃ | GODZINA"
+        description: "Opcjonalnie ręczne reguły (nadpisują Arkusz Google): NAZWA | DZIEŃ | GODZINA"
         required: false
         default: ""
       days_ahead:
@@ -20,9 +20,17 @@ on:
     - cron: "21 1 * * *"
       timezone: "Europe/Warsaw"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: efitness-booking
+  cancel-in-progress: false
+
 jobs:
   book:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -39,39 +47,21 @@ jobs:
           pip install playwright
           python -m playwright install chromium
 
-      - name: Prepare env
-        shell: bash
-        run: |
-          echo "EFITNESS_LOGIN=${{ secrets.EFITNESS_LOGIN }}" >> $GITHUB_ENV
-          echo "EFITNESS_PASSWORD=${{ secrets.EFITNESS_PASSWORD }}" >> $GITHUB_ENV
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.booking_rules }}" ]; then
-            {
-              echo "BOOKING_RULES<<EOF"
-              echo "${{ github.event.inputs.booking_rules }}"
-              echo "EOF"
-            } >> $GITHUB_ENV
-          else
-            {
-              echo "BOOKING_RULES<<EOF"
-              echo "${{ vars.BOOKING_RULES }}"
-              echo "EOF"
-            } >> $GITHUB_ENV
-          fi
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.days_ahead }}" ]; then
-            echo "DAYS_AHEAD=${{ github.event.inputs.days_ahead }}" >> $GITHUB_ENV
-          else
-            echo "DAYS_AHEAD=7" >> $GITHUB_ENV
-          fi
-
       - name: Run booking
+        env:
+          EFITNESS_LOGIN: ${{ secrets.EFITNESS_LOGIN }}
+          EFITNESS_PASSWORD: ${{ secrets.EFITNESS_PASSWORD }}
+          BOOKING_SHEET_URL: ${{ secrets.BOOKING_SHEET_URL }}
+          BOOKING_RULES: ${{ github.event.inputs.booking_rules }}
+          BOOKING_RULES_FALLBACK: ${{ vars.BOOKING_RULES }}
+          DAYS_AHEAD: ${{ github.event.inputs.days_ahead || '7' }}
         run: python book.py
 
       - name: Upload debug artifacts
-        if: always()
+        if: failure() || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: booking-debug
+          name: booking-debug-${{ github.run_id }}
           path: output/
+          retention-days: 3
           if-no-files-found: ignore
