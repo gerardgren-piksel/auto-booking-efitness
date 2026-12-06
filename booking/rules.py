@@ -19,6 +19,7 @@ class BookingRule:
     class_name: str
     day_name: str | None = None
     time_text: str | None = None
+    allow_waitlist: bool = False
 
 
 def normalize_day_name(value: str | None):
@@ -74,12 +75,21 @@ def _parse_text_rules(raw_text: str):
                     day_name=normalize_day_name(parts[1]),
                 )
             )
+        elif len(parts) == 3:
+            rules.append(
+                BookingRule(
+                    class_name=parts[0],
+                    day_name=normalize_day_name(parts[1]),
+                    time_text=_clean_time(parts[2]),
+                )
+            )
         else:
             rules.append(
                 BookingRule(
                     class_name=parts[0],
                     day_name=normalize_day_name(parts[1]),
                     time_text=_clean_time(parts[2]),
+                    allow_waitlist=_is_truthy(parts[3]),
                 )
             )
     return rules
@@ -119,6 +129,7 @@ def _load_rules_from_sheet(sheet_url: str):
     idx_class = find_col({"ZAJECIA", "NAZWA", "CLASS", "TRENING"}, 1)
     idx_day = find_col({"DZIEN", "DAY"}, 2)
     idx_time = find_col({"GODZINA", "TIME", "CZAS"}, 3)
+    idx_waitlist = find_col({"REZERWOWA", "LISTA REZERWOWA", "WAITLIST"}, None)
 
     rules = []
     for row_num, row in enumerate(rows[1:], start=2):
@@ -136,12 +147,18 @@ def _load_rules_from_sheet(sheet_url: str):
 
         day_val = row[idx_day].strip() if idx_day < len(row) else ""
         time_val = row[idx_time].strip() if idx_time < len(row) else ""
+        waitlist_val = (
+            row[idx_waitlist].strip()
+            if idx_waitlist is not None and idx_waitlist < len(row)
+            else ""
+        )
 
         rules.append(
             BookingRule(
                 class_name=class_val,
                 day_name=normalize_day_name(day_val) if day_val else None,
                 time_text=_clean_time(time_val),
+                allow_waitlist=_is_truthy(waitlist_val),
             )
         )
 
