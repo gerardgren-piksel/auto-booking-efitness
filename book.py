@@ -26,15 +26,8 @@ from booking.booking import (
     overlay_visible,
     overlay_text,
     close_overlay_if_possible,
-    try_click_locator,
-    parse_hhmm_to_minutes,
-    nearest_hour_label_minutes,
-    choose_candidates_by_time,
-    event_candidates_for_rule,
-    overlay_matches_rule,
     open_class_details_matching_rule,
 )
-
 
 
 def click_booking(page):
@@ -174,6 +167,10 @@ def main():
     log(f"Output dir: {OUT.resolve()}")
     log(f"DAYS_AHEAD: {DAYS_AHEAD}")
     log(f"Booking rules: {rules}")
+
+    if not rules:
+        log("No active booking rules found. Exiting.")
+        return
 
     if not LOGIN or not PASSWORD:
         raise RuntimeError("Missing EFITNESS_LOGIN or EFITNESS_PASSWORD secret.")
