@@ -1,5 +1,6 @@
+import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
@@ -7,9 +8,9 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 from booking.utils import log, norm, slug
 from booking.rules import (
     BookingRule,
+    date_matches_rule,
     normalize_class_text,
     parse_rules,
-    target_date_for_rule,
 )
 from booking.config import (
     LOGIN_URL,
@@ -208,15 +209,44 @@ def try_book_rule_on_date(page, rule: BookingRule, target_date: date):
 
 
 def main():
-    rules = parse_rules()
+    event_name = os.getenv("GITHUB_EVENT_NAME", "")
+    warsaw_now = datetime.now(ZoneInfo("Europe/Warsaw"))
+    today = warsaw_now.date()
+    target_date = today + timedelta(days=DAYS_AHEAD)
 
     log(f"Working dir: {Path.cwd()}")
     log(f"Output dir: {OUT.resolve()}")
     log(f"DAYS_AHEAD: {DAYS_AHEAD}")
-    log(f"Booking rules: {rules}")
+    log(
+        f"Event: {event_name or 'local'} | "
+        f"Warsaw time: {warsaw_now.isoformat()} | "
+        f"Today: {today.isoformat()} ({PL_DAY_BY_WEEKDAY[today.weekday()]}) | "
+        f"Target date (+{DAYS_AHEAD}d): {target_date.isoformat()} "
+        f"({PL_DAY_BY_WEEKDAY[target_date.weekday()]})"
+    )
+
+    if event_name == "schedule" and warsaw_now.hour == 23:
+        log("Scheduled run started before midnight Warsaw time (23:xx, DST guard). Skipping.")
+        return
+
+    rules = parse_rules()
+    log(f"All active booking rules: {rules}")
 
     if not rules:
         log("No active booking rules found. Exiting.")
+        return
+
+    matching_rules = [rule for rule in rules if date_matches_rule(target_date, rule)]
+    log(
+        f"Rules matching {target_date.isoformat()} "
+        f"({PL_DAY_BY_WEEKDAY[target_date.weekday()]}): {matching_rules}"
+    )
+
+    if not matching_rules:
+        log(
+            f"No active rules for {target_date.isoformat()} "
+            f"({PL_DAY_BY_WEEKDAY[target_date.weekday()]}). Exiting."
+        )
         return
 
     if not LOGIN or not PASSWORD:
@@ -235,19 +265,9 @@ def main():
             save_debug(page, "05_after_login")
 
             booked_any = False
-            warsaw_now = datetime.now(ZoneInfo("Europe/Warsaw"))
-            today = warsaw_now.date()
-
-            log(
-                f"Warsaw time: {warsaw_now.isoformat()} | "
-                f"Today: {today.isoformat()} "
-                f"({PL_DAY_BY_WEEKDAY[today.weekday()]})"
-            )
-
             errors = []
-            for rule in rules:
+            for rule in matching_rules:
                 try:
-                    target_date = target_date_for_rule(today, rule)
                     log(
                         f"Rule target date: {rule.class_name} | "
                         f"{rule.day_name or '*'} | {rule.time_text or '*'} | "
