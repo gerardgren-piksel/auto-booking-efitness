@@ -123,6 +123,12 @@ def parse_hhmm_to_minutes(value: str | None):
     return int(m.group(1)) * 60 + int(m.group(2))
 
 
+def format_minutes(minutes: int | None) -> str:
+    if minutes is None:
+        return "None"
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
 def time_matches_text(time_text: str | None, text: str) -> bool:
     target_minutes = parse_hhmm_to_minutes(time_text)
     if target_minutes is None:
@@ -176,21 +182,50 @@ def nearest_hour_label_minutes(page, event_locator):
                 return (node && node.innerText ? node.innerText : '').replace(/\\s+/g, ' ').trim();
             }
 
+            function isVisible(rect) {
+                return rect.width > 0 && rect.height > 0;
+            }
+
             const eventRect = el.getBoundingClientRect();
+
+            // 1. Sprawdzamy wiersz tabeli (<tr>), o ile zawiera dokładnie jedną godzinę
+            const row = el.closest('tr');
+            if (row) {
+                const found = new Set();
+                for (const node of Array.from(row.querySelectorAll('*'))) {
+                    if (node.closest('.event')) continue;
+                    const txt = textOf(node);
+                    if (/^\\d{1,2}:\\d{2}$/.test(txt)) {
+                        found.add(txt);
+                    }
+                }
+                if (found.size === 1) {
+                    return Array.from(found)[0];
+                }
+            }
+
+            // 2. Szukamy etykiety godziny po lewej stronie na tej samej wysokości (bez limitu 500px)
             const all = Array.from(document.querySelectorAll('body *'));
             let best = null;
 
             for (const node of all) {
+                if (node.closest('.event')) continue;
                 const txt = textOf(node);
                 if (!/^\\d{1,2}:\\d{2}$/.test(txt)) continue;
 
                 const r = node.getBoundingClientRect();
-                const dy = Math.abs((r.top + r.height / 2) - (eventRect.top + eventRect.height / 2));
-                const dx = Math.abs((r.left + r.width / 2) - (eventRect.left + eventRect.width / 2));
+                if (!isVisible(r)) continue;
+                if (r.left > eventRect.left + 20) continue;
 
-                if (dx > 500) continue;
+                const dyCenter = Math.abs((r.top + r.height / 2) - (eventRect.top + eventRect.height / 2));
+                const dyTop = Math.abs(r.top - eventRect.top);
+                const dy = Math.min(dyCenter, dyTop);
 
-                const score = dy * 10 + dx;
+                if (dy > 80) continue;
+
+                const dx = Math.max(0, eventRect.left - r.right);
+                const score = dy * 20 + dx * 0.1;
+
                 if (!best || score < best.score) {
                     best = { text: txt, score: score };
                 }
@@ -224,7 +259,10 @@ def choose_candidates_by_time(page, decorated, target_time_text):
 
     for diff, y, _, label_minutes, text in scored:
         text_clean = re.sub(r"\s+", " ", text).strip()[:200]
-        log(f"Time score diff={diff} y={y} label_minutes={label_minutes} text={text_clean}")
+        log(
+            f"Time score diff={diff} y={y} "
+            f"label_time={format_minutes(label_minutes)} text={text_clean}"
+        )
 
     if any_label_found:
         valid = [x[2] for x in scored if x[0] <= MAX_TIME_DIFF_MINUTES]
