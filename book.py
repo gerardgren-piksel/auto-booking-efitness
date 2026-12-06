@@ -54,7 +54,7 @@ def click_booking(page):
         page.locator(".modal"),
     ]
 
-def try_click_matching(locator):
+    def try_click_matching(locator):
         try:
             count = locator.count()
         except Exception:
