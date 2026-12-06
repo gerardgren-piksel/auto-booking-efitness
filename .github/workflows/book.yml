@@ -13,12 +13,10 @@ on:
         default: "7"
 
   schedule:
-    - cron: "18 0 * * *"
-      timezone: "Europe/Warsaw"
-    - cron: "7 * * * *"
-      timezone: "Europe/Warsaw"
-    - cron: "21 1 * * *"
-      timezone: "Europe/Warsaw"
+    - cron: "1 23 * * *"
+    - cron: "15 23 * * *"
+    - cron: "1 22 * * *"
+    - cron: "15 22 * * *"
 
 permissions:
   contents: read
