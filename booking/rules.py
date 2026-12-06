@@ -1,10 +1,17 @@
+import csv
+import io
 import re
+import urllib.request
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from booking.config import BOOKING_RULES_RAW
+from booking.config import (
+    BOOKING_RULES_FALLBACK,
+    BOOKING_RULES_RAW,
+    BOOKING_SHEET_URL,
+)
 from booking.days import DAY_MAP, PL_DAY_BY_WEEKDAY
-from booking.utils import norm
+from booking.utils import log, norm
 
 
 @dataclass
@@ -27,14 +34,30 @@ def normalize_class_text(value: str) -> str:
     return value
 
 
-def parse_rules():
+def _normalize_header(name: str) -> str:
+    replacements = str.maketrans("ĄĆĘŁŃÓŚŹŻ", "ACELNOSZZ")
+    return norm(name).translate(replacements)
+
+
+def _is_truthy(value: str) -> bool:
+    return norm(value) in {"TRUE", "TAK", "1", "YES", "Y", "X", "OK"}
+
+
+def _clean_time(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    m = re.search(r"(\d{1,2}):(\d{2})", text)
+    if not m:
+        return text
+    return f"{int(m.group(1))}:{m.group(2)}"
+
+
+def _parse_text_rules(raw_text: str):
     rules = []
-    raw = BOOKING_RULES_RAW.strip()
-
-    if not raw:
-        return [BookingRule(class_name="KETTLEBELLS")]
-
-    for line in raw.splitlines():
+    for line in raw_text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -56,11 +79,90 @@ def parse_rules():
                 BookingRule(
                     class_name=parts[0],
                     day_name=normalize_day_name(parts[1]),
-                    time_text=parts[2],
+                    time_text=_clean_time(parts[2]),
                 )
             )
-
     return rules
+
+
+def _load_rules_from_sheet(sheet_url: str):
+    log("Loading rules from Google Sheet CSV...")
+    req = urllib.request.Request(
+        sheet_url,
+        headers={"User-Agent": "auto-booking-efitness/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw_bytes = resp.read()
+
+    content = raw_bytes.decode("utf-8-sig", errors="replace")
+    stripped = content.lstrip()
+    if stripped.lower().startswith("<!doctype html") or stripped.lower().startswith("<html"):
+        raise RuntimeError(
+            "BOOKING_SHEET_URL zwraca stronę HTML zamiast CSV. "
+            "Upewnij się, że wkleiłeś link z opcji Plik -> Udostępnij -> Opublikuj w internecie (format .csv)."
+        )
+
+    rows = list(csv.reader(io.StringIO(content)))
+    if not rows:
+        log("Google Sheet CSV is empty.")
+        return []
+
+    headers = [_normalize_header(h) for h in rows[0]]
+
+    def find_col(names, default_idx):
+        for idx, h in enumerate(headers):
+            if h in names:
+                return idx
+        return default_idx
+
+    idx_active = find_col({"AKTYWNE", "ACTIVE", "WLACZONE"}, 0)
+    idx_class = find_col({"ZAJECIA", "NAZWA", "CLASS", "TRENING"}, 1)
+    idx_day = find_col({"DZIEN", "DAY"}, 2)
+    idx_time = find_col({"GODZINA", "TIME", "CZAS"}, 3)
+
+    rules = []
+    for row_num, row in enumerate(rows[1:], start=2):
+        if not any(cell.strip() for cell in row):
+            continue
+
+        active_val = row[idx_active].strip() if idx_active < len(row) else ""
+        if not _is_truthy(active_val):
+            continue
+
+        class_val = row[idx_class].strip() if idx_class < len(row) else ""
+        if not class_val:
+            log(f"Skipping sheet row {row_num}: active checkbox checked, but class name is empty.")
+            continue
+
+        day_val = row[idx_day].strip() if idx_day < len(row) else ""
+        time_val = row[idx_time].strip() if idx_time < len(row) else ""
+
+        rules.append(
+            BookingRule(
+                class_name=class_val,
+                day_name=normalize_day_name(day_val) if day_val else None,
+                time_text=_clean_time(time_val),
+            )
+        )
+
+    log(f"Loaded {len(rules)} active rule(s) from Google Sheet.")
+    return rules
+
+
+def parse_rules():
+    if BOOKING_RULES_RAW.strip():
+        log("Loading rules from manual BOOKING_RULES input.")
+        return _parse_text_rules(BOOKING_RULES_RAW)
+
+    if BOOKING_SHEET_URL:
+        return _load_rules_from_sheet(BOOKING_SHEET_URL)
+
+    if BOOKING_RULES_FALLBACK.strip():
+        log("Loading rules from fallback BOOKING_RULES variable.")
+        return _parse_text_rules(BOOKING_RULES_FALLBACK)
+
+    log("No booking rules configured.")
+    return []
 
 
 def date_matches_rule(target_date: date, rule: BookingRule):
